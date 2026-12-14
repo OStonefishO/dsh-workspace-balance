@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { normalizeBalance } from '../index.js';
 
 /**
  * Drive the Host half with a stand-in Cordis context: one route handler,
@@ -248,4 +249,57 @@ test('rejects malformed requests and cross-origin reads', async () => {
   } finally {
     harness.cleanup();
   }
+});
+
+test('reports unpriced when a workspace has no priced record', async () => {
+  const harness = await createHarness();
+  try {
+    const listener = harness.listeners.find((entry) => entry.event === 'session/event');
+    listener.listener(
+      { id: 's4', header: { cwd: harness.other } },
+      {
+        type: 'assistant/message',
+        time: 5000,
+        seq: 1,
+        data: {
+          usage: { inputTokens: 1000, outputTokens: 1000 },
+          message: { id: 'live-unpriced', source: { provider: 'p', model: 'mystery-model' } },
+        },
+      },
+    );
+    const { res, json } = await harness.call({ url: '/workspace-balance/summary?session=s4' });
+    assert.equal(res.status, 200);
+    assert.equal(json.consumption.costState, 'unpriced');
+    assert.equal(json.consumption.cost, 0);
+    assert.equal(json.consumption.unpricedRecords, 1);
+    assert.equal(json.consumption.requests, 1);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('normalizeBalance never adds wallets of different currencies', () => {
+  const same = normalizeBalance({
+    status: 'ready',
+    value: [{ currency: 'CNY', balance: '10.00' }],
+    bonusWallets: [{ currency: 'CNY', balance: '2.34' }],
+  });
+  assert.equal(same.currency, 'CNY');
+  assert.equal(same.recharge, 10);
+  assert.equal(same.bonus, 2.34);
+  assert.equal(same.total, 12.34);
+
+  const mixed = normalizeBalance({
+    status: 'ready',
+    value: [{ currency: 'USD', balance: '5' }],
+    bonusWallets: [{ currency: 'CNY', balance: '7' }],
+  });
+  assert.equal(mixed.currency, 'USD');
+  assert.equal(mixed.total, 5);
+  assert.equal(mixed.bonus, undefined);
+  assert.equal(mixed.bonusCurrency, 'CNY');
+  assert.equal(mixed.bonusBalance, 7);
+
+  assert.deepEqual(normalizeBalance(null), { status: 'signed-out' });
+  assert.deepEqual(normalizeBalance({ status: 'failed' }), { status: 'failed' });
 });

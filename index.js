@@ -123,20 +123,30 @@ function pickWallet(wallets) {
   };
 }
 
-/** Project the Host account balance verdict into the route's `balance` shape. */
-function normalizeBalance(raw) {
+/**
+ * Project the Host account balance verdict into the route's `balance` shape.
+ * The total only sums wallets of the recharge wallet's currency; a bonus
+ * wallet in another currency is reported separately and never added in.
+ * @param {unknown} raw - the Host `getBalance()` result.
+ */
+export function normalizeBalance(raw) {
   if (raw === null) return { status: 'signed-out' };
   if (typeof raw !== 'object' || raw.status !== 'ready') return { status: 'failed' };
   const recharge = pickWallet(raw.value);
   const bonus = pickWallet(raw.bonusWallets);
   if (recharge === undefined && bonus === undefined) return { status: 'failed' };
+  const currency = recharge?.currency ?? bonus?.currency ?? 'CNY';
+  const sameCurrencyBonus = bonus !== undefined && bonus.currency === currency;
   const rechargeAmount = recharge?.balance ?? 0;
-  const bonusAmount = bonus?.balance !== undefined && bonus.balance > 0 ? bonus.balance : 0;
+  const bonusAmount = sameCurrencyBonus && bonus.balance !== undefined && bonus.balance > 0 ? bonus.balance : 0;
   return {
     status: 'ready',
-    currency: recharge?.currency ?? bonus?.currency ?? 'CNY',
+    currency,
     recharge: recharge?.balance,
-    bonus: bonus?.balance,
+    bonus: sameCurrencyBonus ? bonus.balance : undefined,
+    ...(bonus !== undefined && !sameCurrencyBonus
+      ? { bonusCurrency: bonus.currency, bonusBalance: bonus.balance }
+      : {}),
     total: rechargeAmount + bonusAmount,
   };
 }
@@ -206,13 +216,17 @@ export function apply(ctx) {
     const now = Date.now();
     if (balanceCache.result !== undefined && now - balanceCache.at < BALANCE_TTL_MS) return balanceCache.result;
     if (balancePending !== undefined) return balancePending;
-    if (typeof readBalance !== 'function') return { status: 'unavailable' };
+    if (typeof readBalance !== 'function') return { status: 'unavailable', checkedAt: Date.now() };
     balancePending = (async () => {
       let result;
       try {
-        result = normalizeBalance(await readBalance());
+        result = { ...normalizeBalance(await readBalance()), checkedAt: Date.now() };
       } catch (error) {
-        result = { status: 'failed', message: error instanceof Error ? error.message : String(error) };
+        result = {
+          status: 'failed',
+          message: error instanceof Error ? error.message : String(error),
+          checkedAt: Date.now(),
+        };
       }
       balanceCache = { at: Date.now(), result };
       return result;
@@ -252,6 +266,17 @@ export function apply(ctx) {
       }
     }
     return false;
+  }
+
+  let pricingRefresh = null;
+  let lastPricingAttempt = 0;
+
+  /** Refresh pricing at most once at a time, recording the attempt time for throttling. */
+  function requestPricingRefresh() {
+    if (pricingRefresh !== null) return pricingRefresh;
+    lastPricingAttempt = Date.now();
+    pricingRefresh = refreshPricing().finally(() => { pricingRefresh = null; });
+    return pricingRefresh;
   }
 
   // ---- usage records -------------------------------------------------------
@@ -460,7 +485,14 @@ export function apply(ctx) {
         sessionCount += 1;
       }
     }
-    const costState = pricing === null ? 'unavailable' : totals.unpriced > 0 ? 'partial' : 'ready';
+    const pricedRequests = totals.requests - totals.unpriced;
+    const costState = pricing === null
+      ? 'unavailable'
+      : totals.unpriced === 0
+        ? 'ready'
+        : pricedRequests === 0
+          ? 'unpriced'
+          : 'partial';
     return { totals, sessionCount, costState };
   }
 
@@ -512,16 +544,36 @@ export function apply(ctx) {
           await ready;
           const cwd = await resolveSessionCwd(sessionId);
           if (cwd !== undefined) scheduleBackfill(cwd);
+
+          // A manual refresh (click on the HUD) may also re-fetch the feed; a
+          // missing feed is retried on its own with a longer backoff.
+          const wantsPricingRefresh = url.searchParams.get('refresh') === '1';
+          if (wantsPricingRefresh && Date.now() - lastPricingAttempt >= 30_000) {
+            await Promise.race([
+              requestPricingRefresh(),
+              new Promise((resolve) => setTimeout(resolve, 2500)),
+            ]);
+          } else if (pricing === null && Date.now() - lastPricingAttempt >= 60_000) {
+            void requestPricingRefresh().catch(() => {});
+          }
+
+          const key = cwdKey(cwd);
+          let missingSessions = 0;
+          if (key !== '') {
+            const list = await sessionsCatalog(false);
+            missingSessions = list.filter((session) => cwdKey(session.cwd) === key && !backfilled.has(session.id)).length;
+          }
+
           const { totals, sessionCount, costState } = summarizeWorkspace(cwd, sessionId);
           const balance = await currentBalance();
           sendJson(res, 200, {
             ok: true,
             sessionId,
-            workspace: { cwd: cwd ?? null, key: cwdKey(cwd) },
+            workspace: { cwd: cwd ?? null, key },
             balance,
             consumption: {
               currency: 'CNY',
-              cost: costState === 'unavailable' ? 0 : totals.cost,
+              cost: costState === 'unavailable' || costState === 'unpriced' ? 0 : totals.cost,
               costState,
               requests: totals.requests,
               tokens: {
@@ -538,7 +590,12 @@ export function apply(ctx) {
             pricing: pricing === null
               ? { source: 'unavailable', updatedAt: 0 }
               : { source: pricing.source, updatedAt: pricing.updatedAt },
-            backfill: { pending: backfillQueue.size, running: backfillRunning },
+            backfill: {
+              missing: missingSessions,
+              pending: backfillQueue.size,
+              running: backfillRunning,
+              supported: typeof safeGet('sessionQuery')?.readSession === 'function',
+            },
             asOf: Date.now(),
           });
         } catch (error) {
@@ -624,7 +681,7 @@ export function apply(ctx) {
       if (raw !== null) adoptPricing(raw, source);
       rebuildSessionTotals();
       if (stale || pricing === null) {
-        void refreshPricing().catch(() => {});
+        void requestPricingRefresh().catch(() => {});
       }
     } catch (error) {
       logger.warn?.('[workspace-balance] initialization failed:', error);
