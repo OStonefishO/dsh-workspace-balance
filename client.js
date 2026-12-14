@@ -27,13 +27,12 @@ window.__ModuleLoader__.load({
       'hud.tooltipRecharge': '充值余额',
       'hud.tooltipBonus': '赠送余额',
       'hud.tooltipBonusOther': '赠送余额（另一币种）',
-      'hud.tooltipWorkspace': '当前工作区累计消费（估算，人民币）',
+      'hud.tooltipWorkspace': '当前工作区（本会话）累计消费（估算，人民币）',
       'hud.tooltipRequests': '请求数',
       'hud.tooltipTokens': 'Token 总数',
-      'hud.tooltipSessions': '工作区会话数',
       'hud.tooltipUnpriced': '条记录暂无法计价（金额后带 +）',
       'hud.tooltipBackfill': '正在回填历史会话，数值会继续增长',
-      'hud.tooltipScope': '消费含所有 provider 的估算；余额仅 DeepSeek 账户',
+      'hud.tooltipScope': '消费只统计当前这一个会话的估算；余额仅 DeepSeek 账户',
       'hud.tooltipDifferentCurrency': '余额与消费币种不同，不能直接相减',
       'hud.tooltipPricingUnavailable': '价目表未就绪，暂只显示 Token 用量',
       'hud.tooltipPricingUpdated': '价目表更新于',
@@ -61,13 +60,12 @@ window.__ModuleLoader__.load({
       'hud.tooltipRecharge': 'Recharge',
       'hud.tooltipBonus': 'Bonus',
       'hud.tooltipBonusOther': 'Bonus (other currency)',
-      'hud.tooltipWorkspace': 'Current workspace spend (estimated, RMB)',
+      'hud.tooltipWorkspace': 'Current workspace spend (this session, estimated, RMB)',
       'hud.tooltipRequests': 'Requests',
       'hud.tooltipTokens': 'Total tokens',
-      'hud.tooltipSessions': 'Workspace sessions',
       'hud.tooltipUnpriced': 'records cannot be priced (marked with +)',
       'hud.tooltipBackfill': 'Backfilling history; the figure keeps growing',
-      'hud.tooltipScope': 'Spend covers all providers (estimated); balance is the DeepSeek account only',
+      'hud.tooltipScope': 'Spend covers this one session only (estimated); balance is the DeepSeek account only',
       'hud.tooltipDifferentCurrency': 'Balance and spend use different currencies; they are not comparable directly',
       'hud.tooltipPricingUnavailable': 'Price feed not ready; showing tokens only',
       'hud.tooltipPricingUpdated': 'Price feed updated',
@@ -334,9 +332,6 @@ window.__ModuleLoader__.load({
               `· ${translate('hud.tooltipRequests')} ${consumption?.requests ?? 0}`,
               `· ${translate('hud.tooltipTokens')} ${formatTokens(consumption?.tokens?.total)}`,
             ];
-            if ((consumption?.sessionCount ?? 0) > 0) {
-              spendParts.push(`· ${translate('hud.tooltipSessions')} ${consumption.sessionCount}`);
-            }
             if ((consumption?.unpricedRecords ?? 0) > 0) {
               spendParts.push(`· ${consumption.unpricedRecords} ${translate('hud.tooltipUnpriced')}`);
             }

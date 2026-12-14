@@ -1,6 +1,6 @@
 {
   "name": "dsh-workspace-balance",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Shows the DeepSeek account balance and the current workspace's consumption in every session header.",

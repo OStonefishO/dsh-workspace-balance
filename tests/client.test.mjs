@@ -103,7 +103,6 @@ const READY = {
     requests: 3,
     tokens: { total: 1234 },
     unpricedRecords: 0,
-    sessionCount: 2,
   },
   pricing: { source: 'gitee', updatedAt: 1_797_035_781 },
   backfill: { missing: 0, pending: 0, running: false, supported: true },
@@ -130,7 +129,7 @@ test('renders balance and workspace cost once data is ready', () => {
   assert.match(text, /本区消费/);
   assert.match(text, /¥0\.56/);
   assert.match(button.props.title, /DeepSeek 账户余额/);
-  assert.match(button.props.title, /当前工作区累计消费/);
+  assert.match(button.props.title, /当前工作区（本会话）累计消费/);
   assert.match(button.props.title, /价目表更新于/);
   assert.equal(button.props['data-workspace-balance'], 'hud');
 });
@@ -161,7 +160,6 @@ test('shows signed-out balance and token fallback when pricing is unavailable', 
       requests: 1,
       tokens: { total: 1_234_567 },
       unpricedRecords: 1,
-      sessionCount: 1,
     },
   };
   const { text, button } = renderReady(registration.component, data);
@@ -212,7 +210,6 @@ test('does not present an unpriced workspace as ¥0.00', () => {
       requests: 2,
       tokens: { total: 2000 },
       unpricedRecords: 2,
-      sessionCount: 1,
     },
   };
   const { button, text } = renderReady(registration.component, data);

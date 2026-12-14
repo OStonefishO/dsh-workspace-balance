@@ -2,16 +2,18 @@
  * Host half of `dsh-workspace-balance`.
  *
  * Serves one read-only route, `GET /workspace-balance/summary?session=<id>`,
- * that answers two figures for the Session's workspace (its header `cwd`):
+ * that answers two figures for the addressed Session window:
  *
  * - `balance`: the signed-in DeepSeek account's recharge and bonus wallets,
  *   read through the Host `deepseekAccount.getBalance()` service.
- * - `consumption`: the workspace's accumulated usage cost in RMB, estimated
- *   locally from Session-log token usage and a public model price feed.
+ * - `consumption`: this one Session's accumulated usage cost in RMB,
+ *   estimated locally from that Session's own log and a public price feed.
+ *   Sibling Sessions in the same directory are never included.
  *
  * Token usage is observed from `session/event` (`assistant/message` and
- * `compaction/summary`) and backfilled once per Session from
- * `sessionQuery.readSession()` so history before installation is included.
+ * `compaction/summary`) for the addressed Session, and that Session's own log
+ * is backfilled once from `sessionQuery.readSession()` so history before
+ * installation is included.
  * Records persist under `$DSH_HOME/workspace-balance/usage.jsonl`; the price
  * feed cache lives in the same directory. No usage data leaves this machine.
  */
@@ -27,7 +29,6 @@ import {
   cwdKey,
   effectiveModelOf,
   emptyTotals,
-  mergeTotals,
   recordFromEvent,
 } from './lib/usage.js';
 
@@ -368,28 +369,33 @@ export function apply(ctx) {
     }
   }
 
-  const backfillQueue = new Map(); // workspace key -> cwd
+  const backfillQueue = new Map(); // session id -> last known cwd
   let backfillRunning = false;
 
-  function scheduleBackfill(cwd) {
-    const key = cwdKey(cwd);
-    if (key === '') return;
-    backfillQueue.set(key, cwd);
+  /**
+   * Backfill exactly one Session's own log. The figure this plugin shows is
+   * that Session's consumption, so other Sessions in the same directory are
+   * never read or counted.
+   */
+  function scheduleBackfill(sessionId, cwd) {
+    if (typeof sessionId !== 'string' || sessionId === '') return;
+    if (backfilled.has(sessionId) || backfillQueue.has(sessionId)) return;
+    backfillQueue.set(sessionId, cwd);
     if (!backfillRunning) {
       backfillRunning = true;
       void runBackfill().finally(() => {
         backfillRunning = false;
         if (disposed || backfillQueue.size === 0) return;
-        const next = [...backfillQueue.values()];
+        const next = [...backfillQueue.entries()];
         backfillQueue.clear();
-        for (const nextCwd of next) scheduleBackfill(nextCwd);
+        for (const [nextSessionId, nextCwd] of next) scheduleBackfill(nextSessionId, nextCwd);
       });
     }
   }
 
-  function foldSnapshot(snapshot, fallbackCwd) {
+  function foldSnapshot(snapshot, fallbackCwd, fallbackSessionId) {
     const header = snapshot?.session;
-    const sessionId = header?.id;
+    const sessionId = header?.id ?? fallbackSessionId;
     if (typeof sessionId !== 'string' || sessionId === '') return;
     const cwd = typeof header?.cwd === 'string' && header.cwd !== '' ? header.cwd : fallbackCwd;
     if (typeof cwd === 'string' && cwd !== '') cwdBySession.set(sessionId, cwd);
@@ -410,31 +416,26 @@ export function apply(ctx) {
     while (!disposed && backfillQueue.size > 0) {
       const first = backfillQueue.entries().next().value;
       if (first === undefined) break;
-      const [key] = first;
-      backfillQueue.delete(key);
-      const sessions = await sessionsCatalog(true);
-      for (const session of sessions) {
-        if (disposed) return;
-        if (cwdKey(session.cwd) !== key) continue;
-        if (backfilled.has(session.id)) continue;
-        let snapshot;
-        try {
-          snapshot = await sq.readSession(session.id);
-        } catch (error) {
-          logger.warn?.('[workspace-balance] cannot read session log:', session.id, error instanceof Error ? error.message : error);
-          backfilled.add(session.id);
-          scheduleSaveState();
-          continue;
-        }
-        try {
-          foldSnapshot(snapshot, session.cwd);
-        } catch (error) {
-          logger.warn?.('[workspace-balance] cannot fold session log:', session.id, error);
-        }
-        backfilled.add(session.id);
+      const [sessionId, knownCwd] = first;
+      backfillQueue.delete(sessionId);
+      if (backfilled.has(sessionId)) continue;
+      let snapshot;
+      try {
+        snapshot = await sq.readSession(sessionId);
+      } catch (error) {
+        logger.warn?.('[workspace-balance] cannot read session log:', sessionId, error instanceof Error ? error.message : error);
+        backfilled.add(sessionId);
         scheduleSaveState();
-        await yieldToLoop();
+        continue;
       }
+      try {
+        foldSnapshot(snapshot, knownCwd, sessionId);
+      } catch (error) {
+        logger.warn?.('[workspace-balance] cannot fold session log:', sessionId, error);
+      }
+      backfilled.add(sessionId);
+      scheduleSaveState();
+      await yieldToLoop();
     }
   }
 
@@ -466,25 +467,9 @@ export function apply(ctx) {
     return undefined;
   }
 
-  function summarizeWorkspace(cwd, sessionId) {
-    const key = cwdKey(cwd);
-    const totals = emptyTotals();
-    let sessionCount = 0;
-    if (key === '') {
-      const own = sessionTotals.get(sessionId);
-      if (own !== undefined) {
-        mergeTotals(totals, own);
-        sessionCount = 1;
-      }
-    } else {
-      for (const [sid, sessionTotal] of sessionTotals) {
-        const sessionCwd = cwdBySession.get(sid);
-        const match = sessionCwd !== undefined ? cwdKey(sessionCwd) === key : sid === sessionId;
-        if (!match) continue;
-        mergeTotals(totals, sessionTotal);
-        sessionCount += 1;
-      }
-    }
+  /** Aggregate one Session's own consumption (no sibling Sessions, no other directory). */
+  function summarizeSession(sessionId) {
+    const totals = sessionTotals.get(sessionId) ?? emptyTotals();
     const pricedRequests = totals.requests - totals.unpriced;
     const costState = pricing === null
       ? 'unavailable'
@@ -493,7 +478,7 @@ export function apply(ctx) {
         : pricedRequests === 0
           ? 'unpriced'
           : 'partial';
-    return { totals, sessionCount, costState };
+    return { totals, costState };
   }
 
   // ---- route ---------------------------------------------------------------
@@ -543,7 +528,9 @@ export function apply(ctx) {
         try {
           await ready;
           const cwd = await resolveSessionCwd(sessionId);
-          if (cwd !== undefined) scheduleBackfill(cwd);
+          // Only this Session's own log is backfilled: the figure is this
+          // one workspace window's consumption, not its directory's.
+          scheduleBackfill(sessionId, cwd);
 
           // A manual refresh (click on the HUD) may also re-fetch the feed; a
           // missing feed is retried on its own with a longer backoff.
@@ -558,13 +545,9 @@ export function apply(ctx) {
           }
 
           const key = cwdKey(cwd);
-          let missingSessions = 0;
-          if (key !== '') {
-            const list = await sessionsCatalog(false);
-            missingSessions = list.filter((session) => cwdKey(session.cwd) === key && !backfilled.has(session.id)).length;
-          }
-
-          const { totals, sessionCount, costState } = summarizeWorkspace(cwd, sessionId);
+          const backfillSupported = typeof safeGet('sessionQuery')?.readSession === 'function';
+          const missingSessions = backfillSupported && !backfilled.has(sessionId) ? 1 : 0;
+          const { totals, costState } = summarizeSession(sessionId);
           const balance = await currentBalance();
           sendJson(res, 200, {
             ok: true,
@@ -584,7 +567,6 @@ export function apply(ctx) {
                 total: totals.tokens,
               },
               unpricedRecords: totals.unpriced,
-              sessionCount,
               lastTime: totals.lastTime,
             },
             pricing: pricing === null
@@ -594,7 +576,7 @@ export function apply(ctx) {
               missing: missingSessions,
               pending: backfillQueue.size,
               running: backfillRunning,
-              supported: typeof safeGet('sessionQuery')?.readSession === 'function',
+              supported: backfillSupported,
             },
             asOf: Date.now(),
           });

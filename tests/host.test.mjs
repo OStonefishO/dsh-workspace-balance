@@ -39,6 +39,7 @@ async function createHarness() {
   const routes = [];
   const listeners = [];
   const accountCalls = [];
+  const readCalls = [];
   const sessionQuery = {
     async listSessions() {
       return [
@@ -48,6 +49,7 @@ async function createHarness() {
       ];
     },
     async readSession(id) {
+      readCalls.push(id);
       if (id === 's1') {
         return {
           session: { id: 's1', cwd: workspace },
@@ -179,10 +181,10 @@ async function createHarness() {
     rmSync(home, { recursive: true, force: true });
   };
 
-  return { call, listeners, accountCalls, cleanup, workspace, other };
+  return { call, listeners, accountCalls, readCalls, cleanup, workspace, other };
 }
 
-test('serves balance and workspace consumption from live and backfilled usage', async () => {
+test('serves balance and only the current session consumption', async () => {
   const harness = await createHarness();
   try {
     // Live capture: one assistant/message for s2 -> (100000*2 + 100000*8)/1e6 = 1.0 RMB.
@@ -212,22 +214,26 @@ test('serves balance and workspace consumption from live and backfilled usage', 
     assert.equal(first.json.consumption.requests >= 1, true);
     assert.equal(harness.accountCalls[0].timezoneOffsetSeconds !== undefined, true);
 
-    // Wait for the background backfill (s1 history 0.018 + s2 compaction 0.009).
+    // Wait for s2's own history backfill (its compaction record: 0.009 RMB).
     let last;
     const deadline = Date.now() + 2000;
     do {
       last = await harness.call({});
-      if (last.json.consumption.requests === 3) break;
+      if (last.json.consumption.requests === 2) break;
       await new Promise((resolve) => setTimeout(resolve, 25));
     } while (Date.now() < deadline);
 
     const consumption = last.json.consumption;
-    assert.equal(consumption.requests, 3);
+    assert.equal(consumption.requests, 2);
     assert.equal(consumption.costState, 'ready');
-    assert.equal(consumption.sessionCount, 2);
-    assert.ok(Math.abs(consumption.cost - 1.027) < 1e-9, `expected 1.027, got ${consumption.cost}`);
-    // Inherited fork history (999999 tokens) must be skipped.
-    assert.equal(consumption.tokens.total, 204500);
+    assert.equal('sessionCount' in consumption, false);
+    assert.ok(Math.abs(consumption.cost - 1.009) < 1e-9, `expected 1.009, got ${consumption.cost}`);
+    // Live s2 (200000) + s2 compaction (1500). The sibling s1 history
+    // (including its inherited fork event) is never read or counted.
+    assert.equal(consumption.tokens.total, 201500);
+    assert.ok(harness.readCalls.includes('s2'));
+    assert.equal(harness.readCalls.includes('s1'), false);
+    assert.equal(harness.readCalls.includes('s3'), false);
     assert.equal(consumption.unpricedRecords, 0);
   } finally {
     harness.cleanup();
