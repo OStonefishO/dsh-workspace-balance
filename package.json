@@ -1,0 +1,62 @@
+{
+  "name": "dsh-workspace-balance",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Shows the DeepSeek account balance and the current workspace's consumption in every session header.",
+  "license": "MIT",
+  "author": "OStonefishO",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "cordis",
+    "plugin",
+    "balance",
+    "usage",
+    "workspace",
+    "cost"
+  ],
+  "homepage": "https://github.com/OStonefishO/dsh-workspace-balance#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OStonefishO/dsh-workspace-balance.git"
+  },
+  "bugs": {
+    "url": "https://github.com/OStonefishO/dsh-workspace-balance/issues"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test tests/"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.2"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

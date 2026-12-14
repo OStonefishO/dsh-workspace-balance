@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "工作区余额",
+    "description": "在每个会话窗口的标题栏显示 DeepSeek 账户余额和当前工作区的累计消费。消费按会话日志里的 token 用量与公开人民币价目表在本地估算，记录与价目表缓存保存在 DSH_HOME/workspace-balance。余额需要登录 DeepSeek 账户。"
+  }
+}

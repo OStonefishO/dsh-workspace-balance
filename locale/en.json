@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace balance",
+    "description": "Shows the signed-in DeepSeek account balance and the current workspace's accumulated consumption in every session header. Consumption is estimated locally from session-log token usage and a public RMB price feed; records and the price cache stay in DSH_HOME/workspace-balance. The balance figure requires a signed-in DeepSeek account."
+  }
+}
